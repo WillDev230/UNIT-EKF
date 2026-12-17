@@ -9,8 +9,7 @@ Esquemático PCB:
 
 
 Placa principal
-<img width="902" height="627" alt="image" src="https://github.com/user-attachments/assets/3e20b245-916e-4efe-88ae-87370b95c5dc" />
+<img width="707" height="600" alt="image" src="https://github.com/user-attachments/assets/de9a1ee5-b29c-4b02-a07a-a2375cf9be66" />
 
-
-placa sensores
+Placa sensores
 <img width="666" height="550" alt="image" src="https://github.com/user-attachments/assets/449acb27-5b4c-426c-941b-73cea266efd0" />
