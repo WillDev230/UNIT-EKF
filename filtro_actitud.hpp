@@ -35,13 +35,12 @@ namespace actitud
     struct Entrada
     {
         float gyro[3];
-        float dt; //? se quiso pasar el dt a laclase en caso de que variara mucho (por el momento es estable)
+        float dt;
     };
 
     static ExtendedKalmanFilter ekf;
     static Entrada entrada;
     static float ultimo_psi_mag = NAN; //? ultimo yaw calculado con el magnetometro
-    static float ultima_inn_psi = NAN; //? su innovacion
 
     // TODO Funciones de apoyo
     static float wrap180(float a)
@@ -150,7 +149,6 @@ namespace actitud
 
         // Bloque angulos-angulos
         //?debido a que F no se guarda como una tabla sino como una lista, se accede con F[i * N + j] en lugar de F[i][j]
-        //// IA me dice que expresarlo asi para no confundir
         F[0 * N + 0] = 1.0f + k * (cp * q - sp * r) * tt; // roll  respecto a roll
         F[0 * N + 1] = k * (sp * q + cp * r) * sec * sec; // roll  respecto a pitch
         F[1 * N + 0] = k * (-sp * q - cp * r);            // pitch respecto a roll
@@ -191,6 +189,7 @@ namespace actitud
         Q[4 * N + 4] = q_sesgo; // sesgo y
         Q[5 * N + 5] = q_sesgo; // sesgo z
     }
+
     // H: que estados se miden. Es constante, solo se carga al iniciar
     static void cargarH()
     {
@@ -286,8 +285,6 @@ namespace actitud
         ekf.setMedicionActiva(2, mag_ok);
 
         err = ekf.actualizar();
-        if (mag_ok)
-            ultima_inn_psi = ekf.innovacion()[2];
         limitarAngulos(ekf.X());
         return err;
     }
@@ -295,8 +292,6 @@ namespace actitud
     inline float roll() { return ekf.X()[0]; }
     inline float pitch() { return ekf.X()[1]; }
     inline float yaw() { return ekf.X()[2]; }
-    inline float sesgo(int i) { return ekf.X()[3 + i]; }
     inline float yawMag() { return ultimo_psi_mag; }
-    inline float innovacionYaw() { return ultima_inn_psi; }
 
 } // namespace actitud

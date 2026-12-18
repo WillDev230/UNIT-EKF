@@ -1,29 +1,24 @@
 #pragma once
-// Sensores I2C del proyecto: BMI160 (acel + giro), QMC5883L (magnetometro),
-// BMP280 (presion + temperatura) y LM75A (temperatura).
+// Sensores I2C: BMI160 (acel + giro), QMC5883L (magnetometro), BMP280 (presion + temperatura) y LM75A (temperatura).
 //
-// Cada sensor es una clase con la misma forma:
-//   - struct ConfigXXX : todo lo ajustable (parametros del chip, calibracion, ejes)
-//   - config()         : acceso a esa configuracion (modificar ANTES de begin())
-//   - begin(pines)     : configura el chip por I2C (false si no responde; se puede reintentar)
-//   - leer(out)        : lee, convierte a unidades fisicas, calibra y entrega en ejes de la PLACA
-//   - iniciado(), errores() : estado y diagnostico
+// Cada sensor es una clase con:
+//   - begin(pines) : configura el chip por I2C (false si no responde; se puede reintentar)
+//   - leer(out)    : lee, convierte a unidades fisicas, calibra y entrega en ejes de la PLACA
+//   - errores()    : lecturas fallidas;  iniciado() : el chip respondio (el IMU no lo tiene, se reintenta hasta que responda)
+// Lo ajustable (parametros del chip, calibracion, ejes) esta en su struct ConfigXXX, que se pasa al constructor.
 //
 // Unidades de salida:
-//   IMU:  acc en g, gyro en grados/s            (ejes de la placa)
-//   MAG:  en las unidades de la calibracion      (por defecto microtesla), ejes de la placa
-//   BARO: presion en Pa (filtrada EMA alpha=0.05), temperatura en grados C
+//   IMU:  acc en g, gyro en grados/s
+//   MAG:  en las unidades de la calibracion (por defecto microtesla)
+//   BARO: presion en Pa, temperatura en grados C
 //   TEMP: grados C
 //
-// Pipeline de cada lectura de 3 ejes:
-//   dato del driver -> salida = escala*(x - offset) -> reordenar ejes/signos
+// Cada lectura de 3 ejes:  salida = escala*(x - offset), y luego se reordenan ejes/signos.
 //
 // Requiere los componentes de esp-idf-lib: i2cdev, bmi160, bmp280, qmc5883l, lm75.
 // Solo UNA tarea debe usar el bus I2C.
 
 #include <stdint.h>
-#include <string.h>
-#include <math.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
@@ -58,7 +53,6 @@ struct Calibracion {
 };
 
 // Reordena ejes sensor -> placa:  salida[i] = signo[i] * entrada[idx[i]]
-// Identidad: idx = {0,1,2}, signo = {1,1,1}
 struct Ejes {
     int   idx[3]   = {0, 1, 2};
     float signo[3] = {1.0f, 1.0f, 1.0f};
@@ -87,8 +81,6 @@ struct LecturaIMU {
 
 struct LecturaMag {
     int64_t t_us   = 0;
-    char    chip   = 'Q';          // siempre QMC5883L
-    int32_t raw[3] = {0, 0, 0};    // cuentas crudas del chip
     float   mag[3] = {0, 0, 0};    // calibrado, ejes de la placa
 };
 
@@ -107,7 +99,7 @@ struct LecturaTemp {
 //  BMI160 (acelerometro + giroscopio)
 // ======================================================================
 
-// Configuracion por defecto = la de tu LecturaTodosLosSensores (4 g, 500 deg/s, 400 Hz)
+// Por defecto: acelerometro 4 g, giroscopio 500 deg/s, ambos a 400 Hz
 inline bmi160_conf_t conf_bmi_defecto() {
     bmi160_conf_t c = {};
     c.accRange = BMI160_ACC_RANGE_4G;
@@ -136,8 +128,6 @@ class SensorIMU {
 public:
     explicit SensorIMU(const ConfigIMU& c = ConfigIMU()) : cfg_(c) {}
 
-    ConfigIMU& config() { return cfg_; }   // modificar ANTES de begin()
-
     bool begin(const PinesI2C& p) {
         if (!desc_ok_) {
             if (bmi160_init(&dev_, cfg_.addr, p.port, p.sda, p.scl) != ESP_OK) return false;
@@ -146,7 +136,6 @@ public:
         }
         if (bmi160_start(&dev_, &cfg_.conf) != ESP_OK) return false;
         vTaskDelay(pdMS_TO_TICKS(50));
-        iniciado_ = true;
         return true;
     }
 
@@ -164,15 +153,13 @@ public:
         return true;
     }
 
-    bool     iniciado() const { return iniciado_; }
-    uint32_t errores()  const { return errores_; }
+    uint32_t errores() const { return errores_; }
 
 private:
     ConfigIMU cfg_;
     bmi160_t  dev_ = {};
-    bool      desc_ok_  = false;   // el descriptor I2C se crea una sola vez
-    bool      iniciado_ = false;
-    uint32_t  errores_  = 0;
+    bool      desc_ok_ = false;   // el descriptor I2C se crea una sola vez
+    uint32_t  errores_ = 0;
 };
 
 // ======================================================================
@@ -206,8 +193,6 @@ class SensorMag {
 public:
     explicit SensorMag(const ConfigMag& c = ConfigMag()) : cfg_(c) {}
 
-    ConfigMag& config() { return cfg_; }   // modificar ANTES de begin()
-
     bool begin(const PinesI2C& p) {
         if (!desc_ok_) {
             if (qmc5883l_init_desc(&dev_, cfg_.addr, p.port, p.sda, p.scl) != ESP_OK) return false;
@@ -229,9 +214,6 @@ public:
             errores_++;
             return false;
         }
-        out.chip   = 'Q';
-        out.raw[0] = raw.x; out.raw[1] = raw.y; out.raw[2] = raw.z;
-
         const float k = cfg_.unidades_por_mG;
         const float u[3] = {mg.x * k, mg.y * k, mg.z * k};
         calibrar(u, cfg_.cal, cfg_.ejes, out.mag);
@@ -239,24 +221,22 @@ public:
         return true;
     }
 
-    bool        iniciado() const { return iniciado_; }
-    uint32_t    errores()  const { return errores_; }
-    const char* nombre()   const { return iniciado_ ? "QMC5883L" : "NO DETECTADO"; }
+    bool     iniciado() const { return iniciado_; }
+    uint32_t errores()  const { return errores_; }
 
 private:
-    ConfigMag   cfg_;
-    qmc5883l_t  dev_ = {};
-    bool        desc_ok_  = false;
-    bool        iniciado_ = false;
-    uint32_t    errores_  = 0;
+    ConfigMag  cfg_;
+    qmc5883l_t dev_ = {};
+    bool       desc_ok_  = false;
+    bool       iniciado_ = false;
+    uint32_t   errores_  = 0;
 };
 
 // ======================================================================
 //  BMP280 (barometro: presion + temperatura)
 // ======================================================================
 
-// Configuracion por defecto = la de tu LecturaTodosLosSensores:
-//   modo normal sin pausa, presion x8, temperatura x2, filtro IIR 2 (~40 Hz internos)
+// Por defecto: modo normal sin pausa, presion x8, temperatura x2, filtro IIR 2 (~40 Hz internos)
 struct ConfigBaro {
     uint8_t         addr = BMP280_I2C_ADDRESS_0;
     bmp280_params_t params;
@@ -277,8 +257,6 @@ class SensorBaro {
 public:
     explicit SensorBaro(const ConfigBaro& c = ConfigBaro()) : cfg_(c) {}
 
-    ConfigBaro& config() { return cfg_; }   // modificar ANTES de begin()
-
     bool begin(const PinesI2C& p) {
         if (!desc_ok_) {
             if (bmp280_init_desc(&dev_, cfg_.addr, p.port, p.sda, p.scl) != ESP_OK) return false;
@@ -286,35 +264,18 @@ public:
             desc_ok_ = true;
         }
         if (bmp280_init(&dev_, &cfg_.params) != ESP_OK) return false;
-        p_filt_inicializado_ = false;
         iniciado_ = true;
         return true;
     }
 
     bool leer(LecturaBaro& out) {
-        constexpr int filtroSi = 0;  // 1 = usar filtro, 0 = sin filtro
-
         const int64_t t0 = esp_timer_get_time();
         float t = 0, p = 0;
         if (bmp280_read_float(&dev_, &t, &p, nullptr) != ESP_OK) { errores_++; return false; }
 
-        const float p_cal = cfg_.cal_presion.aplicar(p);
-
-        if constexpr (filtroSi == 1) {
-            const float alpha = 0.25f;
-            if (!p_filt_inicializado_) {
-                p_filt_ = p_cal;
-                p_filt_inicializado_ = true;
-            } else {
-                p_filt_ = alpha * p_cal + (1.0f - alpha) * p_filt_;
-            }
-            out.presion_pa = p_filt_;
-        } else {
-            out.presion_pa = p_cal;
-        }
-
-        out.temp_c = cfg_.cal_temp.aplicar(t);
-        out.t_us   = t0;
+        out.presion_pa = cfg_.cal_presion.aplicar(p);
+        out.temp_c     = cfg_.cal_temp.aplicar(t);
+        out.t_us       = t0;
         return true;
     }
 
@@ -324,11 +285,9 @@ public:
 private:
     ConfigBaro cfg_;
     bmp280_t   dev_ = {};
-    bool       desc_ok_             = false;
-    bool       iniciado_            = false;
-    uint32_t   errores_             = 0;
-    float      p_filt_              = 0.0f;
-    bool       p_filt_inicializado_ = false;
+    bool       desc_ok_  = false;
+    bool       iniciado_ = false;
+    uint32_t   errores_  = 0;
 };
 
 // ======================================================================
@@ -352,8 +311,6 @@ struct ConfigTemp {
 class SensorTemp {
 public:
     explicit SensorTemp(const ConfigTemp& c = ConfigTemp()) : cfg_(c) {}
-
-    ConfigTemp& config() { return cfg_; }   // modificar ANTES de begin()
 
     bool begin(const PinesI2C& p) {
         if (!desc_ok_) {

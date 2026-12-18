@@ -2,19 +2,13 @@
 
 // Filtro de Kalman extendido generico (n estados, m observaciones) con esp-dsp.
 //
-// Cambios respecto a la version original (marcados con [cambio]):
-//   1. Dimensiones corregidas en las llamadas a dspm_mult_f32 (A[m][n] * B[n][k] = C[m][k]).
-//   2. Gancho opcional setAjusteInnovacion(): modifica la innovacion antes de usarla
-//      (p. ej. envolver angulos a +-180).
-//   3. Acceso a la ultima innovacion: innovacion().
-//   4. Mascara de mediciones: setMedicionActiva(i, false) pone en cero la fila i de H
-//      (y su innovacion) SOLO en esa actualizacion, es decir, esa medicion no corrige nada.
-//   5. Covarianza con la FORMA DE JOSEPH: P = (I-KH) P (I-KH)^T + K R K^T, y se simetriza.
-//      Es mas robusta en float que P = (I-KH) P.
-//   6. Accesores K() (ganancia, en cero si no hubo correccion) y Zpred() (h(x) del estado predicho).
-//
 // Uso tipico en un paso:
 //   cargar F y Q  ->  predecir()  ->  cargar H (en el estado predicho), Z y mascara  ->  actualizar()
+//
+// - setAjusteInnovacion(): gancho opcional que modifica la innovacion antes de usarla (p. ej. envolver angulos a +-180).
+// - setMedicionActiva(i, false): esa medicion no corrige nada SOLO en esa actualizacion (fila i de H e innovacion i en cero).
+// - La covarianza se actualiza en forma de Joseph, P = (I-KH) P (I-KH)^T + K R K^T, y se simetriza (mas robusta en float).
+// - K() es la ganancia (en cero si no hubo correccion) y Zpred() es h(x) del estado predicho.
 
 #include <cmath>
 #include "esp_dsp.h"
@@ -30,10 +24,6 @@ public:
     static constexpr int MAX_M = 16;   // maximo de mediciones (tamano de la mascara)
 
     ExtendedKalmanFilter() = default;
-
-    ExtendedKalmanFilter(int n_estados, int m_observaciones) {
-        init(n_estados, m_observaciones);
-    }
 
     ~ExtendedKalmanFilter() {
         liberar();
@@ -81,10 +71,10 @@ public:
         IKH_    = allocAligned(n_ * n_);
         P_new_  = allocAligned(n_ * n_);
         dx_     = allocAligned(n_);
-        IKHt_   = allocAligned(n_ * n_);   // [cambio] forma de Joseph
-        KR_     = allocAligned(n_ * m_);   // [cambio]
-        Kt_     = allocAligned(m_ * n_);   // [cambio]
-        KRKt_   = allocAligned(n_ * n_);   // [cambio]
+        IKHt_   = allocAligned(n_ * n_);
+        KR_     = allocAligned(n_ * m_);
+        Kt_     = allocAligned(m_ * n_);
+        KRKt_   = allocAligned(n_ * n_);
 
         if (!X_ || !Z_ || !P_ || !Q_ || !R_ || !F_ || !H_ || !H_eff_ ||
             !X_pred_ || !Z_pred_ || !innov_ || !P_temp_ || !FPFt_ ||
@@ -117,7 +107,6 @@ public:
     void activarTodas() {
         for (int i = 0; i < MAX_M; ++i) activa_[i] = true;
     }
-    bool medicionActiva(int i) const { return (i >= 0 && i < m_) ? activa_[i] : false; }
 
     // 1) Etapa de prediccion: X = f(X), P = F * P * F^T + Q
     //    F_ y Q_ deben estar cargados ANTES de llamar (F evaluada en la estimacion anterior).
@@ -234,7 +223,7 @@ public:
             X_[i] += dx_[i];
         }
 
-        // ---------- [cambio] Covarianza en forma de Joseph ----------
+        // ---------- Covarianza en forma de Joseph ----------
         // P = (I - K H) P (I - K H)^T + K R K^T
 
         // KH_ = K_ (n x m) * H_eff_ (m x n) = (n x n)
@@ -280,15 +269,6 @@ public:
         }
 
         return ESP_OK;
-    }
-
-    // 3) Ciclo completo: predice y luego actualiza con Z_
-    esp_err_t paso() {
-        esp_err_t err = predecir();
-        if (err != ESP_OK) {
-            return err;
-        }
-        return actualizar();
     }
 
     float* X() { return X_; }

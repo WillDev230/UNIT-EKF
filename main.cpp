@@ -5,7 +5,6 @@
 //? Notas
 //* justificaciones
 // TODO Secciones
-//// IA Moment
 //-------------------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------------------
 #include <stdio.h>
@@ -15,7 +14,6 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "esp_timer.h"
-#include "soc/soc_caps.h"
 extern "C"
 {
 #include "i2cdev.h"
@@ -48,33 +46,42 @@ namespace param
     constexpr uint32_t Fs_LM75_Hz = 2;
 
     //? Se toma como base el sensor mas rapido que es el BMI160, y se calcula el periodo en microsegundos
-    constexpr int64_t Periodo_us = 1000000 / Fs_BMI160_Hz; // 5000 us
+    constexpr int64_t Periodo_us = 1000000 / Fs_BMI160_Hz;
 
     //? Cada cuantos ciclos se lee cada sensor
-    constexpr uint32_t Div_GY273 = Fs_BMI160_Hz / Fs_GY273_Hz;   // 2
-    constexpr uint32_t Div_BMP280 = Fs_BMI160_Hz / Fs_BMP280_Hz; // 8
-    constexpr uint32_t Div_LM75 = Fs_BMI160_Hz / Fs_LM75_Hz;     // 100
+    constexpr uint32_t Div_GY273 = Fs_BMI160_Hz / Fs_GY273_Hz;
+    constexpr uint32_t Div_BMP280 = Fs_BMI160_Hz / Fs_BMP280_Hz;
+    constexpr uint32_t Div_LM75 = Fs_BMI160_Hz / Fs_LM75_Hz;
 
-    //? Validaciones de consistencia en caso que se ponga mal la frecuencia de muestreo de algun sensor
-    //// lo Recomendo la IA
+    //? Validaciones por si se pone mal la frecuencia de muestreo de algun sensor
     static_assert(1000000 % Fs_BMI160_Hz == 0, "Periodo no entero en us");
     static_assert(Fs_BMI160_Hz % Fs_GY273_Hz == 0, "Fs_GY273_Hz debe dividir a Fs_BMI160_Hz");
     static_assert(Fs_BMI160_Hz % Fs_BMP280_Hz == 0, "Fs_BMP280_Hz debe dividir a Fs_BMI160_Hz");
     static_assert(Fs_BMI160_Hz % Fs_LM75_Hz == 0, "Fs_LM75_Hz debe dividir a Fs_BMI160_Hz");
 
-    constexpr int PROF_COLA = 40;                          // 200 ms de muestras a 200 Hz
+    constexpr int PROF_COLA = 40; // 200 ms de muestras a 200 Hz
 
-    constexpr uint32_t Fs_SERIAL_Hz = 50;                          // envios por segundo
-    constexpr uint32_t Div_SERIAL = Fs_BMI160_Hz / Fs_SERIAL_Hz;   // 4
+    //-------------------------------------------------------------------------------------------------------------
+    // TODO Bandera de envio por serie (se cambia aqui y se vuelve a compilar)
+    //  false = solo lo importante:  E (angulos)  y  A (altura, velocidad, aceleracion, temperatura,
+    //          innovacion del barometro, innovacion de la temperatura, altura solo con barometro)
+    //  true  = todo lo anterior + C (yaw del magnetometro) + FA / FH (matrices completas de los dos EKF:
+    //          estados, z, h(x), innovacion, P, Q, H, K, parametros y R real)
+    //? Con false el CSV del puente queda vacio (el CSV se llena con FA / FH) y monitor_ekf.py no recibe datos
+    //-------------------------------------------------------------------------------------------------------------
+    constexpr bool ENVIAR_TODO = true;
 
-    constexpr uint32_t Fs_DIAG_Hz = 10;                        // diagnostico completo de los EKF (FA / FH) por segundo
-    constexpr uint32_t Div_DIAG = Fs_BMI160_Hz / Fs_DIAG_Hz;   // 20
+    constexpr uint32_t Fs_SERIAL_Hz = 50; // envios por segundo
+    constexpr uint32_t Div_SERIAL = Fs_BMI160_Hz / Fs_SERIAL_Hz;
+
+    constexpr uint32_t Fs_DIAG_Hz = 10; // diagnostico completo de los EKF (FA / FH) por segundo
+    constexpr uint32_t Div_DIAG = Fs_BMI160_Hz / Fs_DIAG_Hz;
     static_assert(Fs_BMI160_Hz % Fs_DIAG_Hz == 0, "Fs_DIAG_Hz debe dividir a Fs_BMI160_Hz");
     static_assert(Div_DIAG % Div_SERIAL == 0, "Fs_DIAG_Hz debe ser multiplo de Fs_SERIAL_Hz (mismo t que las lineas E)");
 }
 //-------------------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------------------
-//// IA recomeidna para verificar que si se cumpla la frecuencia de muestreo de cada sensor
+// Para verificar que se cumple la frecuencia de muestreo
 struct Estadisticas
 { // acumuladas desde el arranque
     uint32_t perdidos;
@@ -86,7 +93,7 @@ struct Estadisticas
 };
 
 struct Muestra
-{                       //? acceso a cada dato a partir declarar el struct y darle nombreDelEstructure.parametro
+{
     int64_t t_ciclo_us; // instante en que desperto la tarea
     uint32_t ciclo;     // contador de ciclos
 
@@ -98,14 +105,12 @@ struct Muestra
     bool imu_nueva; //? true si el dato se leyo en ESTE ciclo
     bool mag_nueva;
     bool baro_nueva;
-    bool temp_nueva;
 
     Estadisticas est;
 };
 //-------------------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------------------
 static QueueHandle_t cola_muestras = nullptr;
-static TaskHandle_t tarea_adq = nullptr;
 
 //* El callback solo despierta a la tarea
 static void callbackTimer(void *arg)
@@ -117,7 +122,7 @@ static esp_err_t iniciarTimer(TaskHandle_t tarea)
 {
     esp_timer_create_args_t args = {};
     args.callback = &callbackTimer;
-    args.arg = tarea; // llega al callback como 'arg'
+    args.arg = tarea;
     args.dispatch_method = ESP_TIMER_TASK;
     args.name = "adq";
 
@@ -131,7 +136,7 @@ static esp_err_t iniciarTimer(TaskHandle_t tarea)
 //-------------------------------------------------------------------------------------------------------------
 // TODO Sensores
 //-------------------------------------------------------------------------------------------------------------
-static SensorIMU sensor_imu; //?declaramos los objetos de las clases del archivo sensores.hpp
+static SensorIMU sensor_imu;
 static SensorMag sensor_mag;
 static SensorBaro sensor_baro;
 static SensorTemp sensor_temp;
@@ -190,7 +195,7 @@ static void tareaAdquisicion(void *arg)
         m.est.perdidos += n - 1;
 
         if (ciclo > 1)
-        { // el primero no tiene anterior
+        { // el primer ciclo no tiene anterior
             int64_t jitter = llabs(m.t_ciclo_us - t_ant - param::Periodo_us);
             if (jitter > m.est.jitter_max_us)
                 m.est.jitter_max_us = jitter;
@@ -200,7 +205,8 @@ static void tareaAdquisicion(void *arg)
         m.imu_nueva = sensor_imu.leer(m.imu);
         m.mag_nueva = sensor_mag.iniciado() && ciclo % param::Div_GY273 == 0 && sensor_mag.leer(m.mag);
         m.baro_nueva = sensor_baro.iniciado() && ciclo % param::Div_BMP280 == 1 && sensor_baro.leer(m.baro);
-        m.temp_nueva = sensor_temp.iniciado() && ciclo % param::Div_LM75 == 3 && sensor_temp.leer(m.temp);
+        if (sensor_temp.iniciado() && ciclo % param::Div_LM75 == 3)
+            sensor_temp.leer(m.temp);
 
         m.est.errores = sensor_imu.errores() + sensor_mag.errores() + sensor_baro.errores() + sensor_temp.errores();
 
@@ -216,8 +222,11 @@ static void tareaAdquisicion(void *arg)
 }
 
 //-------------------------------------------------------------------------------------------------------------
-// TODO Diagnostico completo de un EKF
+// TODO Diagnostico completo de un EKF   (solo se envia si param::ENVIAR_TODO = true)
 //  <tag>,t,x[n],z[m],hx[m],inn[m],P[n*n],Q[n*n],H[m*n],K[n*m]      (matrices completas, por filas)
+//  FA: actitud  n = 6 (roll, pitch, yaw, sesgo_x, sesgo_y, sesgo_z)   m = 3 (roll, pitch, yaw)    -> 2 + 123 valores
+//  FH: altura   n = 3 (v, h, T)                                       m = 2 (presion, temperatura) -> 2 + 39 valores,
+//      y al final de la linea FH: gammaQ,gammaR,kappaR,betaR,alphaR (5) y la diagonal de R real (2) -> 2 + 46 en total
 //  hx  = h(x) del estado predicho;  inn = z - h(x) (0 si esa medicion no corrigio en este paso)
 //  H: fila = medicion, columna = estado.   K: fila = estado, columna = medicion (en cero si no hubo correccion)
 //  No imprime el salto de linea: el que llama puede agregar mas valores al final.
@@ -258,7 +267,7 @@ static void tareaFiltro(void *arg)
     Muestra m;
     bool listo = false;
     bool listo_alt = false; // filtro de altura iniciado
-    bool alt_fallo = false; // el filtro de altura no pudo iniciar (no se reintenta)
+    bool alt_fallo = false; // no pudo iniciar (no se reintenta)
     int64_t t_ant = 0;
     uint32_t cuenta = 0;
 
@@ -269,8 +278,7 @@ static void tareaFiltro(void *arg)
             continue;
 
         if (!listo)
-        { //? la primera muestra inicializa el filtro
-            //? espera hasta 0.5 s la primera lectura del magnetometro
+        { //? espera hasta 0.5 s la primera lectura del magnetometro
             if (actitud::USAR_MAG && !m.mag_nueva && m.ciclo < 100)
                 continue;
             esp_err_t err = actitud::iniciar(m.imu.acc, m.mag.mag, m.mag_nueva);
@@ -324,13 +332,16 @@ static void tareaFiltro(void *arg)
         if (cuenta % param::Div_SERIAL == 0)
         {
             long long t_ms = m.t_ciclo_us / 1000;
-            // E,t,phi,theta,psi
+            // E,t,phi,theta,psi   (siempre)
             printf("E,%lld,%.2f,%.2f,%.2f\n", t_ms, actitud::roll(), actitud::pitch(), actitud::yaw());
 
-            // C,t,psi_mag   (yaw del magnetometro, nan si no hay magnetometro)
-            printf("C,%lld,%.2f\n", t_ms, actitud::yawMag());
+            // C,t,psi_mag   (solo ENVIAR_TODO: yaw del magnetometro, nan si no hay magnetometro)
+            if (param::ENVIAR_TODO)
+                printf("C,%lld,%.2f\n", t_ms, actitud::yawMag());
 
-            // A,t,h,v,T_K,inn_P,inn_T,u_z,h_baro   (T en Kelvin, como espera el puente)
+            // A,t,h,v,T_K,inn_P,inn_T,u_z,h_baro   (siempre; T en Kelvin, como espera el puente)
+            //   h = altura, v = velocidad, T_K = temperatura, inn_P = innovacion del barometro,
+            //   inn_T = innovacion de la temperatura, u_z = aceleracion vertical sin gravedad, h_baro = altura solo con barometro
             if (listo_alt)
                 printf("A,%lld,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f\n", t_ms,
                        altura::altitud(), altura::velocidad(),
@@ -339,14 +350,14 @@ static void tareaFiltro(void *arg)
                        altura::aceleracionU(),
                        altura::altitudBaro(m.baro.presion_pa, altura::temperatura()));
 
-            // FA / FH: diagnostico completo de los EKF (mismo t que las lineas E, C y A de arriba)
-            if (cuenta % param::Div_DIAG == 0)
+            // FA / FH: diagnostico completo de los EKF (solo ENVIAR_TODO; mismo t que las lineas E, C y A de arriba)
+            if (param::ENVIAR_TODO && cuenta % param::Div_DIAG == 0)
             {
                 imprimirDiagnostico("FA", t_ms, actitud::ekf);
                 printf("\n");
                 if (listo_alt)
                 {
-                    imprimirDiagnostico("FH", t_ms, altura::ekf);
+                    imprimirDiagnostico("FH", t_ms, altura::ekf); // EKF de altura: n = 3 (v, h, T), m = 2 (P, T)
                     // parametros del filtro de altura: gammaQ,gammaR,kappaR,betaR,alphaR
                     printf(",%.9g,%.9g,%.9g,%.9g,%.9g", altura::GammaQ, altura::GammaR,
                            altura::kappaR, altura::betaR, altura::alphaR);
@@ -358,7 +369,7 @@ static void tareaFiltro(void *arg)
         }
         if (cuenta % param::Fs_BMI160_Hz == 0)
         { //? las lineas con # el puente las muestra como informacion
-            // Diagnostico del magnetometro: ambos deben mantenerse casi constantes al inclinar
+            // Magnetometro: campo y componente vertical deben mantenerse casi constantes al inclinar
             const float *b = m.mag.mag;
             const float *g = m.imu.acc;
             const float campo = sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
@@ -368,9 +379,10 @@ static void tareaFiltro(void *arg)
             printf("# presion=%.1f Pa  P_ref=%.1f Pa  T_bmp=%.2f C  T_lm=%.2f C  ref_g=%.4f g  desfase_T=%.2f C\n",
                    m.baro.presion_pa, altura::p_ref, m.baro.temp_c, m.temp.temp_c,
                    altura::referenciaG(), altura::desfaseTemp());
-            printf("# dur_max=%lld us perdidos=%lu descartadas=%lu errores=%lu\n",
-                   (long long)m.est.dur_max_us, (unsigned long)m.est.perdidos,
-                   (unsigned long)m.est.descartadas, (unsigned long)m.est.errores);
+            printf("# modo_envio=%s\n", param::ENVIAR_TODO ? "TODO (E,C,A,FA,FH)" : "IMPORTANTES (E,A)");
+            printf("# dur_max=%lld us jitter_max=%lld us excedidos=%lu perdidos=%lu descartadas=%lu errores=%lu\n",
+                   (long long)m.est.dur_max_us, (long long)m.est.jitter_max_us, (unsigned long)m.est.excedidos,
+                   (unsigned long)m.est.perdidos, (unsigned long)m.est.descartadas, (unsigned long)m.est.errores);
             printf("PAR,%.9g,%.9g,%.9g,%.9g,%.9g\n", altura::GammaQ, altura::GammaR,
                    altura::kappaR, altura::betaR, altura::alphaR);
         }
@@ -378,7 +390,8 @@ static void tareaFiltro(void *arg)
 }
 extern "C" void app_main()
 {
-    ESP_LOGI(TAG_MAIN, "arrancando");
+    ESP_LOGI(TAG_MAIN, "arrancando (envio por serie: %s)",
+             param::ENVIAR_TODO ? "TODO: E, C, A, FA, FH" : "IMPORTANTES: E, A");
     ESP_ERROR_CHECK(i2cdev_init()); // antes de cualquier begin()
 
     cola_muestras = xQueueCreate(param::PROF_COLA, sizeof(Muestra));
@@ -392,7 +405,7 @@ extern "C" void app_main()
         ESP_LOGE(TAG_MAIN, "no se pudo crear la tarea de filtro");
         return;
     }
-    if (xTaskCreate(tareaAdquisicion, "adquisicion", 4096, nullptr, 10, &tarea_adq) != pdPASS)
+    if (xTaskCreate(tareaAdquisicion, "adquisicion", 4096, nullptr, 10, nullptr) != pdPASS)
     {
         ESP_LOGE(TAG_MAIN, "no se pudo crear la tarea de adquisicion");
     }
