@@ -5,7 +5,8 @@
 
 
 Esquemático PCB:
-<img width="902" height="627" alt="image" src="https://github.com/user-attachments/assets/974fd88a-ee0e-42e1-8d4b-394a659469ed" />
+<img width="902" height="627" alt="image" src="https://github.com/user-attachments/assets/0779700e-b7fe-46ac-a32d-011158f5a2f8" />
+
 
 
 Placa principal
